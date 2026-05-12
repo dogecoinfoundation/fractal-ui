@@ -13,115 +13,185 @@ import km2, {
 } from "@houseofdoge/km2";
 import { GetIndexerUTXOs, UTXOItem } from "./indexer-client";
 import { Mint, MintsResponse } from "@/app/api/mints/route";
-import { URLSearchParams } from "url";
-import { MintWithBalanceResponse } from "./definitions";
+import { Invoice, MintWithBalance, MintWithBalanceResponse } from "./definitions";
 import { InvoicesResponse } from "@/app/api/invoice/my/route";
 import { removeNullKeys } from "./utils";
-
+import { createClient, Transport } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-web";
+import { FractalEngineRpcService } from "fractal-engine-client-js";
+import { parseISO } from 'date-fns';
+ 
 const KOINU = 100_000_000;
-const KOINU_DECIMALS = 8;
+const KOINU_DECIMALS = 8; 
 
-export const GetFractalEngineHealth = async (): Promise<Health> => {
-  const feUrl = await getFractalEngineURL();
+export const newClient = async ():  Promise<typeof client> => {
+  const url = await getFractalEngineURL();
+  const transport = createConnectTransport({
+    baseUrl: url!,
+  });
+  const client = createClient(FractalEngineRpcService, transport);
 
+  return client;
+}
+
+export const GetFractalEngineHealth = async (fallbackUrl?: string): Promise<Health> => {
   try {
-    const result = await fetch(feUrl + "/health");
-    const parsedResult = await result.json();
-
+    const client = await newClient();
+    const url = await getFractalEngineURL(fallbackUrl);
+    const result = await client.getHealth({});
     return {
-      ...parsedResult,
-      fractal_engine_url: feUrl,
+      current_block_height: Number(result.currentBlockHeight ?? 0),
+      latest_block_height: Number(result.latestBlockHeight ?? 0),
+      chain: result.chain,
+      wallets_enabled: result.walletsEnabled,
+      version: result.version,
+      fractal_engine_url: url!,
       fractal_engine_connected: true,
-    } as Health;
-  } catch (e) {}
+      indexer_url: "",
+      indexer_connected: false,
+    };
+  } catch (e) {
+    console.log("Error: ", e);
+  }
+
+  const url = await getFractalEngineURL(fallbackUrl);
 
   return {
-    fractal_engine_url: feUrl,
+    current_block_height: 0,
+    latest_block_height: 0,
+    chain: "",
+    wallets_enabled: false,
+    version: "",
+    fractal_engine_url: url!,
     fractal_engine_connected: false,
-  } as Health;
+    indexer_url: "",
+    indexer_connected: false,
+  };
 };
 
 export const GetMyTokens = async (
   page: number,
   limit: number,
-  myAddress: string | null,
+  myAddress: string,
 ): Promise<MintWithBalanceResponse> => {
-  const feUrl = await getFractalEngineURL();
-
-  const url = new URL(feUrl + "/token-balances/" + myAddress);
-
-  url.searchParams.append("include_mint_details", "true");
-  url.searchParams.append("page", `${page}`);
-  url.searchParams.append("limit", `${limit}`);
-
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
+  const client = await newClient();
+  const res = await client.getTokenBalances({
+    address: {
+      value: myAddress
     },
-  });
+    includeMintDetails: true,
+    page: page,
+    limit: limit
+  })
+  
+  const tokenBalances = res.mints.map((v) => {
+    const mint = v.mint!;
 
- 
-  const resJson = await res.json();
-  return resJson;
+    const mintWithBalance = {
+        id: mint.id,
+        hash: mint.hash!.value,
+        title: mint.title,
+        fraction_count: mint.fractionCount,
+        metadata: mint.metadata,
+        description: mint.description,
+        transaction_hash: mint.transactionHash!.value,
+        block_height: mint.blockHeight,
+        created_at: parseISO(mint.createdAt),
+        feed_url: mint.feedUrl,
+        owner_address: mint.ownerAddress!.value,
+        address: v.address!.value,
+        quantity: v.quantity,
+    } as MintWithBalance; 
+
+    return mintWithBalance;
+  })
+
+  return {
+    mints: tokenBalances,
+    page: res.page,
+    total: res.total,
+  }
 };
 
 export const GetMyInvoices = async (
   page: number,
   limit: number,
-  myAddress: string | null,
+  myAddress: string,
 ): Promise<InvoicesResponse> => {
-  const feUrl = await getFractalEngineURL();
-
-  const url = new URL(feUrl + "/invoices/" + myAddress);
-
-
-  url.searchParams.append("page", `${page}`);
-  url.searchParams.append("limit", `${limit}`);
-
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
+  const client = await newClient();
+  const res = await client.getInvoices({
+    address: {
+      value: myAddress,
     },
-  });
+    page: page,
+    limit: limit
+  })
 
-  const resJson = await res.json();
-  return resJson;
+  const invoiceMappings = res.invoices.map((inv) => {
+    return {
+      id: inv.id,
+      hash: inv.hash?.value,
+      mint_hash: inv.mintHash?.value,
+      quantity: inv.quantity,
+      price: inv.price,
+      buyer_address: inv.buyerAddress?.value,
+      created_at: inv.createdAt,
+      seller_address: inv.sellerAddress?.value,
+      public_key: inv.publicKey,
+      paid_at: inv.paidAt?.valid ? inv.paidAt.time : null,
+    } as Invoice
+  })
+
+  return {
+    invoices: invoiceMappings,
+    limit: res.limit,
+    page: res.page,
+    total: res.total,
+  };
 };
 
-export const GetMyMints = async (
+export const GetMints = async (
   page: number,
   limit: number,
-  myAddress: string | null,
 ): Promise<MintsResponse> => {
-  const feUrl = await getFractalEngineURL();
-
-  const url = new URL(feUrl + "/mints");
-
-  if (myAddress) {
-    url.searchParams.append("address", myAddress);
-  }
-
-  url.searchParams.append("page", `${page}`);
-  url.searchParams.append("limit", `${limit}`);
-  url.searchParams.append("include_unconfirmed", "true");
-
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
+  const client = await newClient();
+  const res = await client.getMints({
+    page: page,
+    limit: limit,
   });
 
-  const resJson = await res.json();
-  return resJson;
+  const mintMappings = res.mints.map((mint) => {
+    return {
+      id: mint.id,
+      hash: mint.hash!.value,
+      title: mint.title,
+      fraction_count: mint.fractionCount,
+      metadata: mint.metadata,
+      description: mint.description,
+      transaction_hash: mint.transactionHash!.value,
+      block_height: mint.blockHeight,
+      created_at: parseISO(mint.createdAt),
+      feed_url: mint.feedUrl,
+      owner_address: mint.ownerAddress!.value,
+    } as Mint;
+  });
+
+  return {
+    mints: mintMappings,
+    page: res.page,
+    total: res.total,
+    limit: res.limit,
+  };
 };
 
-export const CreateInvoice = async (invoiceData: any): Promise<string> => {
+export type CreateInvoiceResult = {
+  transaction_hash: string;
+  invoice_hash: string;
+};
+
+export const CreateInvoice = async (
+  invoiceData: any,
+): Promise<CreateInvoiceResult> => {
   const walletRecord = await prisma.wallet.findFirstOrThrow({
     where: { active: true },
   });
@@ -180,7 +250,17 @@ export const CreateInvoice = async (invoiceData: any): Promise<string> => {
 
   const trxnId = await sendSignedTransaction(signedTrxn.rawHex);
 
-  return trxnId;
+  return { transaction_hash: trxnId, invoice_hash: invoiceResponse.hash };
+};
+
+export const GetCreateNewPaymentBody = async (
+  invoiceHash: string,
+): Promise<string> => {
+  const client = await newClient();
+  const res = await client.createNewPayment({
+    invoiceHash: { value: invoiceHash },
+  });
+  return res.values["encoded_transaction_body"];
 };
 
 export const PayInvoice = async (invoiceData: any): Promise<string> => {
@@ -206,19 +286,34 @@ export const PayInvoice = async (invoiceData: any): Promise<string> => {
   const unsignedTrxn = new UnsignedTransaction(Crypto.Dogecoin, network);
 
   // NOTE: This is a pretty crude way of figuring out UTXOs and Fees.
-  const totalValue = dogeToKoinu(utxos[0].value);
   const totalFee = dogeToKoinu("0.002");
   const invoiceValue = dogeToKoinu(`${invoiceData.total}`);
+  const required = invoiceValue + totalFee;
+
+  let totalValue = 0;
+  const selectedUtxos: UTXOItem[] = [];
+  for (const utxo of utxos) {
+    selectedUtxos.push(utxo);
+    totalValue += dogeToKoinu(utxo.value);
+    if (totalValue >= required) break;
+  }
+
+  if (totalValue < required) {
+    console.error(`[PayInvoice] Insufficient funds: totalValue=${totalValue} < required=${required}`);
+    throw new Error("Insufficient funds to pay invoice");
+  }
 
   const changeValue = totalValue - invoiceValue - totalFee;
 
-  unsignedTrxn.addInput({
-    outputIndex: utxos[0].vout,
-    prevTxId: utxos[0].tx,
-    scriptPubKeyHex: utxos[0].script,
-    value: totalValue,
-    sequence: 0xffffffff,
-  });
+  for (const utxo of selectedUtxos) {
+    unsignedTrxn.addInput({
+      outputIndex: utxo.vout,
+      prevTxId: utxo.tx,
+      scriptPubKeyHex: utxo.script,
+      value: dogeToKoinu(utxo.value),
+      sequence: 0xffffffff,
+    });
+  }
 
   unsignedTrxn.addOutput({
     kind: "payment",
@@ -243,7 +338,6 @@ export const PayInvoice = async (invoiceData: any): Promise<string> => {
   });
 
   const trxnId = await sendSignedTransaction(signedTrxn.rawHex);
-
   return trxnId;
 };
 
@@ -306,42 +400,14 @@ export const MintToken = async (mintData: any): Promise<string> => {
   return trxnId;
 };
 
-const createRawTransactionHex = async (mintHash: any): Promise<string> => {
-  const feUrl = await getFractalEngineURL();
-
-  const res = await fetch(feUrl + "/doge/mint", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(mintHash),
-  });
-
-  const resJson = await res.json();
-
-  return resJson.raw_transaction_hex;
-};
-
 const sendSignedTransaction = async (
   encodedTrxnHex: string,
 ): Promise<string> => {
-  const feUrl = await getFractalEngineURL();
-
-  const res = await fetch(feUrl + "/doge/send", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      encoded_transaction_hex: encodedTrxnHex,
-    }),
+  const client = await newClient();
+  const res = await client.dogeSend({
+    encodedTransactionHex: encodedTrxnHex,
   });
-
-  const resJson = await res.json();
-
-  return resJson.raw_transaction_hex;
+  return res.transactionId;
 };
 
 const invoiceHttp = async (
@@ -349,59 +415,54 @@ const invoiceHttp = async (
   wallet: Wallet,
   address: string,
 ): Promise<{ encoded_transaction_body: string; hash: string }> => {
-  const feUrl = await getFractalEngineURL();
-
   using kp = wallet.deriveKeypair({ account: 1, change: 0, index: 0 });
 
   invoiceData = removeNullKeys(invoiceData);
 
-  const hashedPayload = sha256Hash(jsonStringifyCanonical(invoiceData));
-
-  const signature = kp.signMessage({
-    message: hashedPayload,
-  });
-
-  let invoiceEnvelope = {
-    payload: invoiceData,
-    signature: signature.toBase64(),
-    public_key: kp.publicKey,
+  const payload = {
+    paymentAddress: { value: invoiceData.payment_address },
+    sellerAddress: { value: invoiceData.seller_address },
+    ...(invoiceData.buyer_address && { buyerAddress: { value: invoiceData.buyer_address } }),
+    ...(invoiceData.mint_hash && { mintHash: { value: invoiceData.mint_hash } }),
+    quantity: invoiceData.quantity ?? 0,
+    price: invoiceData.price ?? 0,
   };
 
-  const res = await fetch(feUrl + "/invoices", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(invoiceEnvelope),
+  const signablePayload = {
+    payment_address: invoiceData.payment_address ?? "",
+    buyer_address: invoiceData.buyer_address ?? "",
+    mint_hash: invoiceData.mint_hash ?? "",
+    quantity: invoiceData.quantity ?? 0,
+    price: invoiceData.price ?? 0,
+    seller_address: invoiceData.seller_address ?? "",
+  };
+
+  const hashedPayload = sha256Hash(jsonStringifyCanonical(signablePayload));
+  const signature = kp.signMessage({ message: hashedPayload });
+  const client = await newClient();  
+  const res = await client.createInvoice({
+    payload,
+    publicKey: kp.publicKey,
+    signature: signature.toBase64(),
   });
 
-  const resJson = await res.json();
-
-  return resJson;
+  return {
+    encoded_transaction_body: res.encodedTransactionBody,
+    hash: res.hash!.value,
+  };
 };
 
 const payInvoiceHttp = async (
   invoiceHash: string,
 ): Promise<{ encoded_transaction_body: string }> => {
-  const feUrl = await getFractalEngineURL();
-
-  let invoiceEnvelope = {
-    invoice_hash: invoiceHash,
-  };
-
-  const res = await fetch(feUrl + "/payments/new", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(invoiceEnvelope),
+  const client = await newClient();
+  const res = await client.createNewPayment({
+    invoiceHash: { value: invoiceHash },
   });
 
-  const resJson = await res.json();
-
-  return resJson;
+  return {
+    encoded_transaction_body: res.values["encoded_transaction_body"],
+  };
 };
 
 const mintTokenHttp = async (
@@ -409,38 +470,59 @@ const mintTokenHttp = async (
   wallet: Wallet,
   address: string,
 ): Promise<{ encoded_transaction_body: string; hash: string }> => {
-  const feUrl = await getFractalEngineURL();
-
   using kp = wallet.deriveKeypair({ account: 1, change: 0, index: 0 });
 
   mintData.owner_address = address;
-
   mintData = removeNullKeys(mintData);
 
-  const hashedPayload = sha256Hash(jsonStringifyCanonical(mintData));
-
-  const signature = kp.signMessage({
-    message: hashedPayload,
-  });
-
-  let mintEnvelope = {
-    payload: mintData,
-    signature: signature.toBase64(),
-    public_key: kp.publicKey,
+  const payload = {
+    ownerAddress: { value: mintData.owner_address },
+    title: mintData.title ?? "",
+    fractionCount: mintData.fraction_count ?? 0,
+    description: mintData.description ?? "",
+    feedUrl: mintData.feed_url ?? "",
+    contractOfSale: mintData.contract_of_sale ?? "",
+    minSignatures: mintData.min_signatures ?? 0,
+    signatureRequirementType: mintData.signature_requirement_type ?? 0,
+    tags: mintData.tags ?? [],
+    assetManagers: mintData.asset_managers ?? [],
+    ...(mintData.metadata && { metadata: { value: mintData.metadata } }),
+    ...(mintData.lockup_options && { lockupOptions: { value: mintData.lockup_options } }),
+    ...(mintData.requirements && { requirements: { value: mintData.requirements } }),
   };
 
-  const res = await fetch(feUrl + "/mints", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(mintEnvelope),
+  const signablePayload: Record<string, unknown> = {
+    title: mintData.title ?? "",
+    fraction_count: mintData.fraction_count ?? 0,
+    description: mintData.description ?? "",
+    owner_address: mintData.owner_address,
+  };
+  const isNonEmptyObj = (v: unknown) =>
+    v != null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0;
+  if (mintData.tags?.length) signablePayload.tags = mintData.tags;
+  if (isNonEmptyObj(mintData.metadata)) signablePayload.metadata = mintData.metadata;
+  if (isNonEmptyObj(mintData.requirements)) signablePayload.requirements = mintData.requirements;
+  if (isNonEmptyObj(mintData.lockup_options)) signablePayload.lockup_options = mintData.lockup_options;
+  if (mintData.feed_url) signablePayload.feed_url = mintData.feed_url;
+  if (mintData.contract_of_sale) signablePayload.contract_of_sale = mintData.contract_of_sale;
+  if (mintData.signature_requirement_type) signablePayload.signature_requirement_type = mintData.signature_requirement_type;
+  if (mintData.asset_managers?.length) signablePayload.asset_managers = mintData.asset_managers;
+  if (mintData.min_signatures) signablePayload.min_signatures = mintData.min_signatures;
+
+  const hashedPayload = sha256Hash(jsonStringifyCanonical(signablePayload));
+  const signature = kp.signMessage({ message: hashedPayload });
+
+  const client = await newClient();
+  const res = await client.createMint({
+    payload,
+    publicKey: kp.publicKey,
+    signature: signature.toBase64(),
   });
 
-  const resJson = await res.json();
-
-  return resJson;
+  return {
+    encoded_transaction_body: res.encodedTransactionBody,
+    hash: res.hash!.value,
+  };
 };
 
 const getWallet = async (

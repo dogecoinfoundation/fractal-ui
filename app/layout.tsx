@@ -10,6 +10,8 @@ export const metadata: Metadata = {
   description: "Administration UI for the Fractal Engine",
 };
 
+export const dynamic = "force-dynamic";
+
 export default async function RootLayout({
   children,
 }: Readonly<{
@@ -18,7 +20,7 @@ export default async function RootLayout({
   const prisma = new PrismaClient();
   const configData = await prisma.config.findMany();
   const configDataIsValid = validateConfigRows(configData);
-
+  
   return (
     <html lang="en" className="h-full">
       <body className="antialiased h-full">

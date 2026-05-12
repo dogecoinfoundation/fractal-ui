@@ -12,7 +12,7 @@ export async function POST(request: NextRequest) {
     const { seedPhrase, password, name } = result;
 
     const health = await GetFractalEngineHealth();
-
+ 
     let network;
     if (health.chain === "regtest") {
       network = Net.Regtest;
@@ -52,6 +52,11 @@ export async function POST(request: NextRequest) {
           active: true,
         },
       });
+    } else {
+      return NextResponse.json(
+        { error: "Invalid Arguments" },
+        { status: 400 },
+      );
     }
 
     return NextResponse.json({ success: true });
